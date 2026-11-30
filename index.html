@@ -5,167 +5,151 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Family Secret Santa</title>
 <style>
-  body{margin:0;padding:16px;font-family:system-ui,sans-serif;background:#0f3d2e;color:#222}
-  main{max-width:460px;margin:0 auto;background:#fffaf0;border-radius:16px;padding:20px}
-  h1{margin-top:0;color:#a4161a;text-align:center}
-  input,button{font:inherit;border-radius:8px;padding:10px;box-sizing:border-box}
-  input{width:100%;border:1px solid #bbb;margin-bottom:8px;background:#fff}
-  button{border:0;background:#a4161a;color:#fff;cursor:pointer}
-  button.wide{width:100%;margin-top:12px}
-  button.alt{background:#555}
-  ul{list-style:none;padding:0}
-  li{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #ddd}
-  li span{flex:1;overflow-wrap:anywhere}
-  img{width:48px;height:48px;border-radius:50%;object-fit:cover}
-  #reveal{text-align:center}
-  #reveal img{width:180px;height:180px}
-  [hidden]{display:none!important}
+  body { font-family: system-ui, sans-serif; background: linear-gradient(135deg,#b91c1c,#166534); margin: 0; min-height: 100vh; padding: 16px; box-sizing: border-box; }
+  main { background: #fff; color: #111; max-width: 440px; margin: auto; padding: 20px; border-radius: 14px; }
+  input, button, a.btn { font: inherit; box-sizing: border-box; padding: 10px; margin: 5px 0; border-radius: 8px; border: 1px solid #bbb; }
+  input, button, a.btn { width: 100%; }
+  button, a.btn { background: #b91c1c; color: #fff; border: 0; cursor: pointer; display: block; text-align: center; text-decoration: none; }
+  a.btn { background: #166534; }
+  fieldset { border: 1px solid #ddd; border-radius: 8px; margin: 8px 0; }
+  img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 8px; }
+  .big { font-size: 2rem; font-weight: bold; text-align: center; }
 </style>
 </head>
 <body>
-<main>
-  <h1>🎅 Secret Santa</h1>
-
-  <section id="setup">
-    <form id="form">
-      <input id="name" placeholder="Family member's name" maxlength="30" required>
-      <label>Photo<input id="photo" type="file" accept="image/*" required></label>
-      <button class="wide">Add person</button>
-    </form>
-    <ul id="people"></ul>
-    <button id="draw" class="wide">Draw names</button>
-  </section>
-
-  <section id="links" hidden>
-    <p>Send each person <b>only their own link</b>. Don't open other people's links.</p>
-    <ul id="linkList"></ul>
-    <button id="reset" class="wide alt">Start over</button>
-  </section>
-
-  <section id="reveal" hidden>
-    <p id="hello"></p>
-    <button id="show" class="wide">Show my person</button>
-    <div id="match" hidden>
-      <p>You are the Secret Santa for</p>
-      <img id="matchImg" alt="">
-      <h2 id="matchName"></h2>
-      <p>Keep it secret! 🤫</p>
-    </div>
-  </section>
-</main>
-
+<main id="app"></main>
 <script>
-const $ = id => document.getElementById(id);
-const KEY = 'secretSanta';
-let state = { people: [], order: null };
-try { state = JSON.parse(localStorage.getItem(KEY)) || state; } catch (e) {}
+const app = document.getElementById('app');
 
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)); }
-  catch (e) { alert('Could not save on this device. Keep this page open until all links are sent.'); }
+function add(tag, text, props = {}, parent = app) {
+  const el = Object.assign(document.createElement(tag), props);
+  if (text) el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+function clear(title) { app.textContent = ''; add('h2', title); }
+
+// Hides matches from a casual glance. It is not encryption.
+const encode = obj => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(obj))))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const decode = s => JSON.parse(new TextDecoder().decode(
+  Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))));
+
+function randomBelow(n) {
+  const limit = Math.floor(4294967296 / n) * n;
+  const a = new Uint32Array(1);
+  do { crypto.getRandomValues(a); } while (a[0] >= limit);
+  return a[0] % n;
 }
 
-// Shrink the photo so it fits inside a link
-async function shrink(file) {
-  const url = URL.createObjectURL(file);
-  const img = new Image();
-  img.src = url;
-  await img.decode();
-  const c = document.createElement('canvas');
-  c.width = c.height = 120;
-  const side = Math.min(img.width, img.height);
-  c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 120, 120);
-  URL.revokeObjectURL(url);
-  return c.toDataURL('image/jpeg', 0.6);
-}
-
-// Shuffle into one big circle, so nobody can draw themselves
-function circle(n) {
-  const a = [...Array(n).keys()];
+// One shuffled circle, so nobody gets themselves.
+function draw(n) {
+  const order = [...Array(n).keys()];
   for (let i = n - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * i);
-    [a[i], a[j]] = [a[j], a[i]];
+    const j = randomBelow(i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
   }
-  return a; // a[giver] = receiver
+  const to = [];
+  order.forEach((giver, i) => to[giver] = order[(i + 1) % n]);
+  return to;
 }
 
-const encode = o => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(o))));
-const decode = s => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))));
-
-function row(person, label, onClick) {
-  const li = document.createElement('li');
-  const img = document.createElement('img');
-  img.src = person.photo; img.alt = '';
-  const span = document.createElement('span');
-  span.textContent = person.name;
-  const b = document.createElement('button');
-  b.type = 'button'; b.textContent = label; b.onclick = () => onClick(b);
-  li.append(img, span, b);
-  return li;
+// Photos travel inside the link, so they are made very small.
+async function shrink(file) {
+  const bitmap = await createImageBitmap(file);
+  const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
+  const side = Math.min(bitmap.width, bitmap.height);
+  canvas.getContext('2d').drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 64, 64);
+  return canvas.toDataURL('image/jpeg', 0.6).split(',')[1];
 }
 
-function render() {
-  $('setup').hidden = !!state.order;
-  $('links').hidden = !state.order;
-  $('people').replaceChildren(...state.people.map((p, i) =>
-    row(p, 'Remove', () => { state.people.splice(i, 1); save(); render(); })));
-  if (!state.order) return;
-  $('linkList').replaceChildren(...state.people.map((p, i) =>
-    row(p, 'Copy link', async b => {
-      const to = state.people[state.order[i]];
-      const link = location.href.split('#')[0] + '#' +
-        encode({ g: p.name, n: to.name, p: to.photo });
-      try { await navigator.clipboard.writeText(link); b.textContent = 'Copied ✓'; }
-      catch (e) { prompt('Copy this link:', link); }
-    })));
+function photo(data, parent) {
+  if (data) add('img', '', { src: 'data:image/jpeg;base64,' + data, alt: '' }, parent);
 }
 
-$('form').onsubmit = async e => {
-  e.preventDefault();
-  const name = $('name').value.trim();
-  if (!name) return;
-  if (state.people.some(p => p.name.toLowerCase() === name.toLowerCase()))
-    return alert('That name is already added.');
-  try {
-    state.people.push({ name, photo: await shrink($('photo').files[0]) });
-  } catch (err) {
-    return alert('Could not read that photo. Try a JPG or PNG.');
+function showSetup() {
+  clear('🎅 Family Secret Santa');
+  add('p', 'Add at least 3 names. Photos are optional.');
+  const list = add('div');
+  const rows = [];
+  function addRow() {
+    const box = add('fieldset', '', {}, list);
+    const name = add('input', '', { placeholder: 'Name', maxLength: 40, ariaLabel: 'Name' }, box);
+    const file = add('input', '', { type: 'file', accept: 'image/*', ariaLabel: 'Photo (optional)' }, box);
+    rows.push({ name, file });
   }
-  save(); render(); e.target.reset();
-};
+  addRow(); addRow(); addRow();
+  add('button', '+ Add person').onclick = addRow;
+  add('p', 'Gift exchange date (optional):');
+  const date = add('input', '', { type: 'date' });
+  add('button', 'Draw names').onclick = async () => {
+    const used = rows.filter(r => r.name.value.trim());
+    const names = used.map(r => r.name.value.trim());
+    if (names.length < 3) return alert('Enter at least 3 names.');
+    if (new Set(names.map(n => n.toLowerCase())).size !== names.length) return alert('Each name must be different.');
+    let photos;
+    try {
+      photos = await Promise.all(used.map(r => r.file.files[0] ? shrink(r.file.files[0]) : ''));
+    } catch {
+      return alert('One photo could not be read. Try a JPG or PNG.');
+    }
+    const to = draw(names.length);
+    const data = { i: Date.now().toString(36) + randomBelow(1e6), d: date.value,
+                   p: names.map((n, k) => [n, photos[k], to[k]]) };
+    showShare(location.href.split('#')[0] + '#' + encode(data), photos.some(Boolean));
+  };
+}
 
-$('draw').onclick = () => {
-  if (state.people.length < 3) return alert('Add at least 3 people.');
-  state.order = circle(state.people.length);
-  save(); render();
-};
+function showShare(link, hasPhotos) {
+  clear('🎉 Draw done!');
+  add('p', 'Share this one link with your whole family.');
+  const field = add('input', '', { value: link, readOnly: true, ariaLabel: 'Share link' });
+  const copy = add('button', 'Copy link');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(link); }
+    catch { field.select(); document.execCommand('copy'); }
+    copy.textContent = 'Copied ✔';
+  };
+  add('a', 'Share on WhatsApp', { className: 'btn', target: '_blank', rel: 'noopener noreferrer',
+    href: 'https://wa.me/?text=' + encodeURIComponent('🎅 Our family Secret Santa! Open the link and pick your name: ' + link) });
+  if (hasPhotos) add('p', 'Photos make the link long. If WhatsApp cuts it off, use Copy link, or draw again without photos.');
+  if (location.protocol === 'file:') add('p', '⚠️ This link works only on this device. Open the page from your GitHub Pages address first.');
+}
 
-$('reset').onclick = () => {
-  if (!confirm('Delete everyone and the draw? Links already sent will still work.')) return;
-  state = { people: [], order: null };
-  save(); render();
-};
+function showPick(data) {
+  const key = 'santa-' + data.i;
+  let mine = null;
+  try { mine = localStorage.getItem(key); } catch {}
+  if (mine !== null && data.p[mine]) return showResult(data, Number(mine));
+  clear('Who are you? 🎄');
+  data.p.forEach(([name, img], k) => {
+    const button = add('button');
+    photo(img, button);
+    button.append(name);
+    button.onclick = () => {
+      if (!confirm('Are you ' + name + '? This phone will remember your choice.')) return;
+      try { localStorage.setItem(key, k); } catch {}
+      showResult(data, k);
+    };
+  });
+}
+
+function showResult(data, k) {
+  const [name, , to] = data.p[k];
+  const [target, img] = data.p[to];
+  clear('Hi ' + name + '!');
+  add('p', 'You are buying a gift for:');
+  const line = add('p', '', { className: 'big' });
+  photo(img, line);
+  line.append(target);
+  if (data.d) add('p', 'Gift exchange date: ' + data.d);
+  add('p', '🤫 Keep it a secret!');
+}
 
 function start() {
-  if (location.hash.length > 1) {
-    $('setup').hidden = $('links').hidden = true;
-    $('reveal').hidden = false;
-    $('match').hidden = true;
-    try {
-      const d = decode(location.hash.slice(1));
-      $('hello').textContent = 'Hi ' + d.g + '!';
-      $('matchName').textContent = d.n;
-      if (d.p.startsWith('data:image/')) $('matchImg').src = d.p;
-      $('show').hidden = false;
-      $('show').onclick = () => { $('match').hidden = false; $('show').hidden = true; };
-    } catch (e) {
-      $('hello').textContent = 'This link is incomplete. Ask the organiser to send it again.';
-      $('show').hidden = true;
-    }
-  } else {
-    $('reveal').hidden = true;
-    render();
-  }
+  if (!location.hash) return showSetup();
+  try { showPick(decode(location.hash.slice(1))); }
+  catch { clear('This link is incomplete. Ask for it again.'); }
 }
 window.onhashchange = start;
 start();
