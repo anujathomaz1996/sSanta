@@ -40,7 +40,7 @@ function add(tag, text, props = {}, parent = app) {
 }
 function clear(title) { app.textContent = ''; add('h2', title); }
 
-// Everything travels inside the link. Each match is locked with that person's code.
+// Everything travels inside the link. Matches are hidden from view, not encrypted.
 const toB64 = bytes => btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''))
   .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
@@ -50,11 +50,6 @@ function randomBelow(n) {
   const a = new Uint32Array(1);
   do { crypto.getRandomValues(a); } while (a[0] >= limit);
   return a[0] % n;
-}
-async function makeKey(code, salt) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 200000 },
-    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 const readLink = id => JSON.parse(new TextDecoder().decode(fromB64(id)));
 
@@ -66,36 +61,24 @@ async function createDraw(names, photos, date) {
   }
   const to = [];
   order.forEach((g, i) => to[g] = order[(i + 1) % order.length]);   // nobody gets themselves
-  const codes = names.map(() => String(randomBelow(10000)).padStart(4, '0'));
-  const people = await Promise.all(names.map(async (n, k) => {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const locked = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await makeKey(codes[k], salt),
-      new TextEncoder().encode(String(to[k])));
-    return [n, photos[k], toB64(salt), toB64(iv), toB64(new Uint8Array(locked))];
-  }));
-  return { id: toB64(new TextEncoder().encode(JSON.stringify({ d: date, p: people }))),
-           people: names.map((name, k) => ({ name, code: codes[k] })) };
+  const people = names.map((n, k) => [n, photos[k], to[k]]);
+  const data = { i: Date.now().toString(36) + randomBelow(1000000), d: date, p: people };
+  return { id: toB64(new TextEncoder().encode(JSON.stringify(data))) };
 }
 function listPeople(id) {
   return readLink(id).p.map(([name, photo], k) => ({ id: k, name, photo }));
 }
-async function openPerson(id, k, code) {
+function openPerson(id, k) {
   const { d, p } = readLink(id);
-  const [name, , salt, iv, locked] = p[k];
-  try {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) },
-      await makeKey(code, fromB64(salt)), fromB64(locked));
-    const [target, photo] = p[Number(new TextDecoder().decode(plain))];
-    return { name, target, photo, date: d };
-  } catch { return { error: 'Wrong code' }; }
+  const [name, , to] = p[k];
+  const [target, photo] = p[to];
+  return { name, target, photo, date: d };
 }
-// The saved-choice key is a short fingerprint of the link.
-const keyFor = id => 'santa-' + readLink(id).p[0][2];
+const keyFor = id => 'santa-' + readLink(id).i;
 
 const failed = e => alert('Something went wrong: ' + e.message);
 
-// Remember the code on this phone so the same person shows next time.
+// Remember the choice on this phone so the same person shows next time.
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
@@ -148,12 +131,12 @@ function showSetup() {
       const photos = await Promise.all(used.map(r => r.file.files[0] ? shrink(r.file.files[0]) : ''));
       const made = await createDraw(names, photos, date.value);
       made.link = location.href.split('#')[0] + '#' + made.id;
-      store.set('santa-last', made);
+      store.set('santa-last-v5', made);
       showShare(made);
     } catch (e) { button.disabled = false; failed(e); }
   };
-  const last = store.get('santa-last');
-  if (last) add('button', 'Show my last link and codes').onclick = () => showShare(last);
+  const last = store.get('santa-last-v5');
+  if (last) add('button', 'Show my last link').onclick = () => showShare(last);
 }
 
 async function copyText(text, button) {
@@ -167,13 +150,11 @@ function whatsapp(label, text) {
 
 function showShare(made) {
   clear('🎉 Draw done!');
-  add('p', '1. Share this one link with everyone:');
+  add('p', 'Share this one link with everyone:');
   add('input', '', { value: made.link, readOnly: true, ariaLabel: 'Share link' });
   const copy = add('button', 'Copy link');
   copy.onclick = () => copyText(made.link, copy);
-  whatsapp('Share link on WhatsApp', '🎅 Our family Secret Santa! Open the link, pick your name and enter your code: ' + made.link);
-  add('p', '2. Send each person their own code privately:');
-  for (const p of made.people) whatsapp('Send code to ' + p.name, 'Hi ' + p.name + ', your Secret Santa code is ' + p.code + '. Keep it private.');
+  whatsapp('Share link on WhatsApp', '🎅 Our family Secret Santa! Open the link, and tap your name: ' + made.link);
 }
 
 async function showPick(eventId) {
@@ -181,9 +162,7 @@ async function showPick(eventId) {
   try {
     const saved = store.get(keyFor(eventId));
     if (saved) {
-      const r = await openPerson(eventId, saved.id, saved.code);
-      if (!r.error) return showResult(eventId, r);
-      store.remove(keyFor(eventId));
+      return showResult(eventId, openPerson(eventId, saved.id));
     }
     const people = listPeople(eventId);
     clear('Who are you? 🎄');
@@ -191,28 +170,17 @@ async function showPick(eventId) {
       const button = add('button');
       photo(p.photo, button);
       button.append(p.name);
-      button.onclick = () => showCode(eventId, p);
+      button.onclick = () => {
+        if (!confirm('Are you ' + p.name + '?')) return;
+        store.set(keyFor(eventId), { id: p.id });
+        showResult(eventId, openPerson(eventId, p.id));
+      };
     }
   } catch (e) { clear('This link is incomplete. Ask for it again.'); }
 }
 
-function showCode(eventId, person) {
-  clear('Hi ' + person.name + '!');
-  const input = add('input', '', { inputMode: 'numeric', maxLength: 4, placeholder: 'Your 4-digit code', ariaLabel: 'Code' });
-  add('button', 'Show my person').onclick = async () => {
-    try {
-      const code = input.value.trim();
-      const r = await openPerson(eventId, person.id, code);
-      if (r.error) return alert(r.error);
-      store.set(keyFor(eventId), { id: person.id, code });
-      showResult(eventId, r);
-    } catch (e) { failed(e); }
-  };
-  add('button', 'Back').onclick = () => showPick(eventId);
-}
-
 function showResult(eventId, r) {
-  clear('Hi ' + r.name + '!');
+  clear('Hello ' + r.name + '!');
   add('p', 'You are buying a gift for:');
   if (!r.photo) add('div', '🎁', { className: 'gift' });
   const line = add('div', '', { className: 'big' });
@@ -220,7 +188,6 @@ function showResult(eventId, r) {
   line.append(r.target);
   if (r.date) add('p', 'Gift exchange date: ' + r.date);
   add('p', '🤫 Keep it a secret!');
-  add('button', 'Not ' + r.name + '?').onclick = () => { store.remove(keyFor(eventId)); showPick(eventId); };
 }
 
 for (let i = 0; i < 30; i++) {
