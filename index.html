@@ -21,6 +21,11 @@
   @keyframes fall { to { transform: translateY(110vh) rotate(360deg); } }
   @keyframes pop { from { transform: scale(.2); opacity: 0; } }
   @media (prefers-reduced-motion: reduce) { .flake { display: none; } .big, .gift { animation: none; } }
+  .row { display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #ecdcae; border-radius: 999px; padding: 6px 12px 6px 6px; margin: 10px 0; box-shadow: 0 3px 10px #0001; }
+  .row:focus-within { border-color: #d4a017; box-shadow: 0 0 0 3px #d4a01755; }
+  .row > input { flex: 1; min-width: 0; margin: 0; border: 0; background: transparent; outline: 0; }
+  .pick { position: relative; flex: none; width: 52px; height: 52px; border-radius: 50%; border: 2px dashed #d4a017; background: #fdf3d7 center / cover; display: grid; place-items: center; cursor: pointer; font-size: 1.4rem; overflow: hidden; }
+  .pick input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -74,9 +79,18 @@ function showSetup() {
   const list = add('div');
   const rows = [];
   function addRow() {
-    const box = add('fieldset', '', {}, list);
+    const box = add('div', '', { className: 'row' }, list);
+    const pick = add('label', '', { className: 'pick', title: 'Add photo (optional)' }, box);
+    const icon = add('span', '📷', {}, pick);
+    const file = add('input', '', { type: 'file', accept: 'image/*', ariaLabel: 'Photo (optional)' }, pick);
     const name = add('input', '', { placeholder: 'Name', maxLength: 40, ariaLabel: 'Name' }, box);
-    const file = add('input', '', { type: 'file', accept: 'image/*', ariaLabel: 'Photo (optional)' }, box);
+    file.onchange = () => {
+      URL.revokeObjectURL(pick.dataset.url);
+      const url = file.files[0] ? URL.createObjectURL(file.files[0]) : '';
+      pick.dataset.url = url;
+      pick.style.backgroundImage = url ? 'url(' + url + ')' : '';
+      icon.hidden = !!url;
+    };
     rows.push({ name, file });
   }
   addRow(); addRow(); addRow();
