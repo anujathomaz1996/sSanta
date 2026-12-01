@@ -15,7 +15,7 @@
   fieldset { border: 1px dashed #d4a017; border-radius: 12px; margin: 10px 0; }
   img { width: 88px; height: 88px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: 12px; border: 3px solid #d4a017; }
   .big { font-family: Georgia, serif; font-size: 2.8rem; font-weight: bold; margin: 12px 0; color: #166534; overflow-wrap: anywhere; animation: pop .8s cubic-bezier(.2,1.6,.4,1); }
-  .big img { display: block; box-sizing: border-box; width: min(100% - 16px, 380px); height: auto; aspect-ratio: 1; margin: 0 auto 16px; border-width: 8px; box-shadow: 0 0 0 6px #b91c1c, 0 12px 30px #0005; }
+  .big img { display: block; box-sizing: border-box; width: min(100% - 16px, 260px); height: auto; aspect-ratio: 1; margin: 0 auto 16px; border-width: 8px; box-shadow: 0 0 0 6px #b91c1c, 0 12px 30px #0005; }
   .gift { font-size: 8rem; animation: pop .8s; }
   .flake { position: fixed; top: -2em; color: #fff; pointer-events: none; animation: fall linear infinite; }
   @keyframes fall { to { transform: translateY(110vh) rotate(360deg); } }
@@ -31,10 +31,6 @@
 <body>
 <main id="app"></main>
 <script>
-// Fill these in from your Supabase project. Never put the secret / service_role key here.
-const SUPABASE_URL = 'PASTE_PROJECT_URL';
-const SUPABASE_KEY = 'PASTE_PUBLISHABLE_OR_ANON_KEY';
-
 const app = document.getElementById('app');
 function add(tag, text, props = {}, parent = app) {
   const el = Object.assign(document.createElement(tag), props);
@@ -44,15 +40,59 @@ function add(tag, text, props = {}, parent = app) {
 }
 function clear(title) { app.textContent = ''; add('h2', title); }
 
-async function call(fn, args) {
-  const headers = { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' };
-  if (SUPABASE_KEY.startsWith('eyJ')) headers.Authorization = 'Bearer ' + SUPABASE_KEY;
-  const res = await fetch(SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + fn,
-    { method: 'POST', headers, body: JSON.stringify(args) });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.message || 'Request failed');
-  return data;
+// Everything travels inside the link. Each match is locked with that person's code.
+const toB64 = bytes => btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+function randomBelow(n) {
+  const limit = Math.floor(4294967296 / n) * n;
+  const a = new Uint32Array(1);
+  do { crypto.getRandomValues(a); } while (a[0] >= limit);
+  return a[0] % n;
 }
+async function makeKey(code, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 200000 },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+const readLink = id => JSON.parse(new TextDecoder().decode(fromB64(id)));
+
+async function createDraw(names, photos, date) {
+  const order = [...names.keys()];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = randomBelow(i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const to = [];
+  order.forEach((g, i) => to[g] = order[(i + 1) % order.length]);   // nobody gets themselves
+  const codes = names.map(() => String(randomBelow(10000)).padStart(4, '0'));
+  const people = await Promise.all(names.map(async (n, k) => {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const locked = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await makeKey(codes[k], salt),
+      new TextEncoder().encode(String(to[k])));
+    return [n, photos[k], toB64(salt), toB64(iv), toB64(new Uint8Array(locked))];
+  }));
+  return { id: toB64(new TextEncoder().encode(JSON.stringify({ d: date, p: people }))),
+           people: names.map((name, k) => ({ name, code: codes[k] })) };
+}
+function listPeople(id) {
+  return readLink(id).p.map(([name, photo], k) => ({ id: k, name, photo }));
+}
+async function openPerson(id, k, code) {
+  const { d, p } = readLink(id);
+  const [name, , salt, iv, locked] = p[k];
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv) },
+      await makeKey(code, fromB64(salt)), fromB64(locked));
+    const [target, photo] = p[Number(new TextDecoder().decode(plain))];
+    return { name, target, photo, date: d };
+  } catch { return { error: 'Wrong code' }; }
+}
+// The saved-choice key is a short fingerprint of the link.
+const keyFor = id => 'santa-' + readLink(id).p[0][2];
+
 const failed = e => alert('Something went wrong: ' + e.message);
 
 // Remember the code on this phone so the same person shows next time.
@@ -64,10 +104,10 @@ const store = {
 
 async function shrink(file) {
   const bitmap = await createImageBitmap(file);
-  const canvas = Object.assign(document.createElement('canvas'), { width: 600, height: 600 });
+  const canvas = Object.assign(document.createElement('canvas'), { width: 160, height: 160 });
   const side = Math.min(bitmap.width, bitmap.height);
-  canvas.getContext('2d').drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 600, 600);
-  return canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+  canvas.getContext('2d').drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 160, 160);
+  return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
 }
 function photo(data, parent) {
   if (data) add('img', '', { src: 'data:image/jpeg;base64,' + data, alt: '' }, parent);
@@ -106,7 +146,7 @@ function showSetup() {
     button.disabled = true;
     try {
       const photos = await Promise.all(used.map(r => r.file.files[0] ? shrink(r.file.files[0]) : ''));
-      const made = await call('santa_create', { p_names: names, p_photos: photos, p_date: date.value || null });
+      const made = await createDraw(names, photos, date.value);
       made.link = location.href.split('#')[0] + '#' + made.id;
       store.set('santa-last', made);
       showShare(made);
@@ -138,15 +178,14 @@ function showShare(made) {
 
 async function showPick(eventId) {
   clear('Loading…');
-  const saved = store.get('santa-' + eventId);
   try {
+    const saved = store.get(keyFor(eventId));
     if (saved) {
-      const r = await call('santa_open', { p_person: saved.id, p_code: saved.code });
+      const r = await openPerson(eventId, saved.id, saved.code);
       if (!r.error) return showResult(eventId, r);
-      store.remove('santa-' + eventId);
+      store.remove(keyFor(eventId));
     }
-    const people = await call('santa_list', { p_event: eventId });
-    if (!people) return clear('This draw was not found. Ask for the link again.');
+    const people = listPeople(eventId);
     clear('Who are you? 🎄');
     for (const p of people) {
       const button = add('button');
@@ -154,7 +193,7 @@ async function showPick(eventId) {
       button.append(p.name);
       button.onclick = () => showCode(eventId, p);
     }
-  } catch (e) { clear('Could not load. Check your internet and refresh.'); failed(e); }
+  } catch (e) { clear('This link is incomplete. Ask for it again.'); }
 }
 
 function showCode(eventId, person) {
@@ -163,9 +202,9 @@ function showCode(eventId, person) {
   add('button', 'Show my person').onclick = async () => {
     try {
       const code = input.value.trim();
-      const r = await call('santa_open', { p_person: person.id, p_code: code });
+      const r = await openPerson(eventId, person.id, code);
       if (r.error) return alert(r.error);
-      store.set('santa-' + eventId, { id: person.id, code });
+      store.set(keyFor(eventId), { id: person.id, code });
       showResult(eventId, r);
     } catch (e) { failed(e); }
   };
@@ -181,7 +220,7 @@ function showResult(eventId, r) {
   line.append(r.target);
   if (r.date) add('p', 'Gift exchange date: ' + r.date);
   add('p', '🤫 Keep it a secret!');
-  add('button', 'Not ' + r.name + '?').onclick = () => { store.remove('santa-' + eventId); showPick(eventId); };
+  add('button', 'Not ' + r.name + '?').onclick = () => { store.remove(keyFor(eventId)); showPick(eventId); };
 }
 
 for (let i = 0; i < 30; i++) {
@@ -191,7 +230,6 @@ for (let i = 0; i < 30; i++) {
 }
 
 function start() {
-  if (SUPABASE_URL.startsWith('PASTE')) return clear('Setup needed: add your Supabase URL and key in index.html.');
   const id = location.hash.slice(1);
   if (id) showPick(id); else showSetup();
 }
